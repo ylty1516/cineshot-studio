@@ -17,10 +17,10 @@ Screen Studio is famous for turning boring screen recordings into viral X / Prod
 ### Core Highlights
 - **Real Damped Harmonic Spring Camera**: Silky `1.0x–3.5x` smooth pan & zoom (`Snappy`, `Silky`, `Cinematic` presets) with velocity-based directional motion blur.
 - **1-Click Before / After Split-Screen**: Compare your raw recording against the CineShot studio output live on the stage.
-- **Multi-Track Non-Linear Timeline**: Trim, split (`S`), cut dead pauses, speed up typing (`0.5×–4×`), drag & resize zoom keyframes (`Z`), and add floating Apple-style captions.
+- **Multi-Track Non-Linear Timeline + Audio Waveforms (v1.1)**: Trim, split (`S`), cut dead pauses, speed up typing (`0.5×–4×`), view sliced audio waveform bars on every clip, adjust mute/volume (`0–150%`), drag & resize zoom keyframes (`Z`), and add floating Apple-style captions.
 - **12+ Curated Studio Wallpapers & Window Chrome**: Realistic macOS Dark/Light & Windows 11 frames, ambient + contact drop shadows, subtle 3D perspective tilt, smoothed vector cursor, click ripple rings, and Auto-Shrinking Webcam PiP on zoom.
 - **1-Click Social Reframing**: Switch seamlessly between `16:9` (YouTube / X), `1:1` (X / LinkedIn), `4:3` (Docs), and `9:16` (Reels / Shorts / TikTok).
-- **100% Local Hardware H.264 MP4 & GIF Export**: Powered by native browser **WebCodecs (`VideoEncoder`)** + `mp4-muxer` — zero server cost, zero video upload.
+- **100% Local Hardware H.264 + Synced AAC MP4 & GIF Export**: Powered by native browser **WebCodecs (`VideoEncoder` + `AudioEncoder` 48kHz AAC)** + `mp4-muxer` with inline export preview — zero server cost, zero video upload.
 
 ---
 

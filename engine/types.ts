@@ -141,6 +141,34 @@ export interface WebcamConfig {
   shadow: boolean;
 }
 
+export interface AssembledAudioPCM {
+  sampleRate: number;
+  numberOfChannels: number;
+  numberOfFrames: number;
+  duration: number;
+  channels: Float32Array[];
+}
+
+export interface ExtractedMediaAudio {
+  audioBuffer: AudioBuffer;
+  sampleRate: number;
+  channels: number;
+  duration: number;
+  waveformPeaks: Float32Array;
+  hasAudibleSignal: boolean;
+}
+
+export interface AudioConfig {
+  /** Whether source media has an audio track available */
+  enabled: boolean;
+  /** Mute audio during preview & export */
+  muted: boolean;
+  /** Gain multiplier (0.0 to 2.0, default 1.0) */
+  volume: number;
+  /** Normalized 0..1 waveform peak bars (200–400 bins) for timeline rendering */
+  waveformPeaks?: number[];
+}
+
 export interface SplitComparisonState {
   enabled: boolean;
   /** Normalized horizontal split line position (0.05..0.95) */
@@ -165,6 +193,8 @@ export interface ProjectState {
   frame: FrameStyle;
   cursor: CursorStyle;
   webcam: WebcamConfig;
+  /** v1.1 Audio track settings & normalized waveform peaks (optional for backwards compatibility) */
+  audio?: AudioConfig;
 }
 
 export interface CameraSample {
@@ -215,6 +245,8 @@ export interface RenderSources {
   webcam?: HTMLVideoElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | ((ctx: CanvasRenderingContext2D, sourceTime: number, size: number) => void) | null;
   /** Optional custom backdrop image element/bitmap */
   customBackdrop?: HTMLImageElement | HTMLCanvasElement | ImageBitmap | null;
+  /** v1.1 Optional decoded audio source (AudioBuffer or assembled PCM) for timeline-synced AAC/WebM export */
+  audio?: AudioBuffer | AssembledAudioPCM | null;
 }
 
 export interface RenderOptions {
@@ -245,8 +277,12 @@ export interface ExportConfig {
   gifWidth?: number;
   /** Show subtle free-tier pill badge */
   watermark: boolean;
-  /** Optional audio stream / AudioBuffer to mux into MP4 */
-  audioTrack?: AudioBuffer | null;
+  /** Optional audio source (overrides sources.audio if provided) */
+  audioTrack?: AudioBuffer | AssembledAudioPCM | null;
+  /** Override mute flag during export */
+  audioMuted?: boolean;
+  /** Override volume multiplier (0..2) during export */
+  audioVolume?: number;
   /** Optional split comparison baked into exported video (great for marketing videos!) */
   splitComparison?: SplitComparisonState;
 }
@@ -271,6 +307,8 @@ export interface ExportResult {
   fps: number;
   duration: number;
   encoderUsed: 'webcodecs-h264' | 'mediarecorder-webm' | 'gif89a-lzw';
+  hasAudio: boolean;
+  audioCodec: 'aac' | 'opus' | 'none';
 }
 
 export interface RecordingOptions {
@@ -291,6 +329,8 @@ export interface RecordingResult {
   cursorTrack: CursorPoint[];
   keyEvents: KeyBadgeEvent[];
   autoZooms: ZoomKeyframe[];
+  audioBuffer?: AudioBuffer | null;
+  waveformPeaks?: Float32Array | null;
 }
 
 export interface LicenseVerifyResult {

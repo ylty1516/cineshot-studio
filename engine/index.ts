@@ -36,7 +36,16 @@ export {
   drawDemoWebcamAvatar
 } from './demo-generator.ts';
 export { Gif89aEncoder } from './gif-encoder.ts';
-export { exportProject, isWebCodecsMp4Supported } from './exporter.ts';
+export {
+  computeWaveformPeaks,
+  sliceWaveformForRange,
+  extractAudioFromMedia,
+  assembleTimelineAudio,
+  createSyntheticTonePCM,
+  encodeWavBytes
+} from './audio-processor.ts';
+export type { AudioSourceLike, AssembleAudioOptions } from './audio-processor.ts';
+export { exportProject, isWebCodecsMp4Supported, isWebCodecsAacSupported } from './exporter.ts';
 export type { ExportHooks } from './exporter.ts';
 export { CineShotRecorder } from './recorder.ts';
 export {
@@ -48,6 +57,7 @@ export {
 } from './license.ts';
 
 import type {
+  AudioConfig,
   CursorStyle,
   FrameStyle,
   ProjectState,
@@ -115,6 +125,16 @@ export function createDefaultWebcamConfig(): WebcamConfig {
   };
 }
 
+export function createDefaultAudioConfig(waveformPeaks?: Float32Array | number[] | null): AudioConfig {
+  const peaksArr = waveformPeaks ? Array.from(waveformPeaks) : undefined;
+  return {
+    enabled: !!(peaksArr && peaksArr.length > 0),
+    muted: false,
+    volume: 1.0,
+    waveformPeaks: peaksArr
+  };
+}
+
 /**
  * Creates a ready-to-play 14s 1920x1080 demo project with pre-baked spring zooms,
  * click ripples, keycap HUD badges, captions, and studio presenter webcam bubble!
@@ -143,13 +163,15 @@ export function createDemoProject(): { project: ProjectState; sources: RenderSou
     keyEvents: createDemoKeyEvents(),
     frame: createDefaultFrameStyle(),
     cursor: createDefaultCursorStyle(),
-    webcam: createDefaultWebcamConfig()
+    webcam: createDefaultWebcamConfig(),
+    audio: createDefaultAudioConfig()
   };
 
   const sources: RenderSources = {
     screen: drawDemoSaaSFrame,
     webcam: drawDemoWebcamAvatar,
-    customBackdrop: null
+    customBackdrop: null,
+    audio: null
   };
 
   return { project, sources };
@@ -167,6 +189,7 @@ export function createMediaProject(params: {
   keyEvents?: ProjectState['keyEvents'];
   zoomKeyframes?: ProjectState['zoomKeyframes'];
   hasWebcam?: boolean;
+  waveformPeaks?: Float32Array | number[] | null;
 }): ProjectState {
   const safeDur = Math.max(0.5, params.duration || 10);
   return {
@@ -202,6 +225,7 @@ export function createMediaProject(params: {
     webcam: {
       ...createDefaultWebcamConfig(),
       enabled: !!params.hasWebcam
-    }
+    },
+    audio: createDefaultAudioConfig(params.waveformPeaks)
   };
 }

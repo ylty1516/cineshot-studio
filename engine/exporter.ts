@@ -1,20 +1,22 @@
 /**
- * CineShot Studio — Hardware-Accelerated WebCodecs H.264 MP4 + GIF89a + WebM Exporter
+ * CineShot Studio v1.1 — Hardware-Accelerated WebCodecs H.264 + AAC MP4 + GIF89a + WebM Exporter
  *
- * - Primary MP4 path: Native browser WebCodecs `VideoEncoder` (auto-probing H.264 High/Main/Baseline
- *   with hardware acceleration + software fallback) muxed via bundled `mp4-muxer` (`fastStart: 'in-memory'`,
- *   producing valid `-movflags +faststart` ISO BMFF `ftyp`/`moov`/`mdat` MP4s ready for X, Reddit, YouTube).
+ * - Primary MP4 path: Native browser WebCodecs `VideoEncoder` (H.264 High/Main/Baseline) +
+ *   non-linear timeline-synced WebCodecs `AudioEncoder` (`mp4a.40.2` AAC 48kHz stereo 160kbps),
+ *   muxed cleanly via `mp4-muxer` (`fastStart: 'in-memory'`, valid ISO BMFF `ftyp`/`moov`/`mdat`).
  * - Crisp Animated GIF path: Pure local `Gif89aEncoder` (Median-Cut 256-color palette + Bayer dithering + LZW).
- * - Graceful fallback: `MediaRecorder` WebM if a browser lacks WebCodecs `VideoEncoder`.
+ * - Graceful fallback: `MediaRecorder` WebM with synchronized AudioContext stream routing when audio exists.
  */
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import type {
+  AssembledAudioPCM,
   ExportConfig,
   ExportProgress,
   ExportResult,
   ProjectState,
   RenderSources
 } from './types.ts';
+import { assembleTimelineAudio } from './audio-processor.ts';
 import { CineShotCompositor, getOutputDimensions } from './compositor.ts';
 import { Gif89aEncoder } from './gif-encoder.ts';
 import { TimelineMapper } from './spring-camera.ts';
@@ -74,6 +76,10 @@ export function isWebCodecsMp4Supported(): boolean {
   return typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
 }
 
+export async function isWebCodecsAacSupported(): Promise<boolean> {
+  return (await pickSupportedAacConfig()) !== null;
+}
+
 async function pickSupportedH264Config(
   width: number,
   height: number,
@@ -113,13 +119,33 @@ async function pickSupportedH264Config(
   return null;
 }
 
+async function pickSupportedAacConfig(): Promise<AudioEncoderConfig | null> {
+  if (typeof AudioEncoder === 'undefined' || typeof AudioData === 'undefined') return null;
+
+  const candidates: AudioEncoderConfig[] = [
+    { codec: 'mp4a.40.2', numberOfChannels: 2, sampleRate: 48000, bitrate: 160_000 },
+    { codec: 'mp4a.40.2', numberOfChannels: 2, sampleRate: 48000, bitrate: 128_000 },
+    { codec: 'mp4a.40.2', numberOfChannels: 2, sampleRate: 44100, bitrate: 128_000 }
+  ];
+
+  for (const cfg of candidates) {
+    try {
+      const sup = await AudioEncoder.isConfigSupported(cfg);
+      if (sup.supported) return sup.config || cfg;
+    } catch {
+      // try next AAC config
+    }
+  }
+  return null;
+}
+
 export interface ExportHooks {
   onProgress?: (progress: ExportProgress) => void;
   signal?: AbortSignal;
 }
 
 /**
- * Exports a CineShot ProjectState to a real local `.mp4`, `.gif`, or `.webm` file.
+ * Exports a CineShot ProjectState to a real local `.mp4` (H.264 + synced AAC audio), `.gif`, or `.webm` file.
  */
 export async function exportProject(
   project: ProjectState,
@@ -161,6 +187,11 @@ export async function exportProject(
     if (sources.webcam instanceof HTMLVideoElement) sources.webcam.pause();
   }
 
+  // Resolve effective audio source & mute/volume controls
+  const rawAudio = config.audioTrack !== undefined ? config.audioTrack : (sources.audio ?? null);
+  const audioMuted = config.audioMuted !== undefined ? config.audioMuted : !!project.audio?.muted;
+  const audioVolume = config.audioVolume !== undefined ? config.audioVolume : (project.audio?.volume ?? 1.0);
+
   // ==================== Path A: Animated GIF89a Export ====================
   if (config.format === 'gif') {
     const startMs = performance.now();
@@ -198,7 +229,7 @@ export async function exportProject(
       encoder.addFrame(imgData.data, delayMs);
 
       emitProgress('encoding', f + 1, totalFrames, startMs);
-      if (f % 3 === 0) await sleep(0); // keep UI responsive
+      if (f % 3 === 0) await sleep(0);
     }
 
     emitProgress('muxing', totalFrames, totalFrames, startMs);
@@ -216,11 +247,13 @@ export async function exportProject(
       height,
       fps: targetFps,
       duration: totalDuration,
-      encoderUsed: 'gif89a-lzw'
+      encoderUsed: 'gif89a-lzw',
+      hasAudio: false,
+      audioCodec: 'none'
     };
   }
 
-  // ==================== Path B: WebCodecs H.264 MP4 (Primary) ====================
+  // ==================== Path B: WebCodecs H.264 + AAC MP4 (Primary) ====================
   const { width, height } = getOutputDimensions(exportProjectState.aspectRatio, config.resolution);
   const fps = config.fps === 60 ? 60 : 30;
   const bitrate = config.bitrate || defaultBitrate(width, height, fps);
@@ -232,16 +265,26 @@ export async function exportProject(
       const totalFrames = Math.max(2, Math.ceil(totalDuration * fps));
       emitProgress('preparing', 0, totalFrames, startMs);
 
+      // Proactively probe AAC support & assemble timeline-edited audio BEFORE initializing mp4-muxer!
+      let aacCfg: AudioEncoderConfig | null = null;
+      let assembledAudio: AssembledAudioPCM | null = null;
+      if (rawAudio && !audioMuted && audioVolume > 0.001) {
+        aacCfg = await pickSupportedAacConfig();
+        if (aacCfg) {
+          assembledAudio = assembleTimelineAudio(rawAudio, exportProjectState.clips, {
+            sampleRate: aacCfg.sampleRate || 48000,
+            volume: audioVolume,
+            muted: audioMuted
+          });
+        }
+      }
+      const includeAac = !!(aacCfg && assembledAudio && assembledAudio.numberOfFrames > 0);
+
       const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) throw new Error('Failed to create 2D canvas context for MP4 export');
-
-      const hasAudio =
-        !!config.audioTrack &&
-        typeof AudioEncoder !== 'undefined' &&
-        typeof AudioData !== 'undefined';
 
       const target = new ArrayBufferTarget();
       const muxer = new Muxer({
@@ -251,11 +294,11 @@ export async function exportProject(
           width,
           height
         },
-        audio: hasAudio && config.audioTrack
+        audio: includeAac && aacCfg
           ? {
               codec: 'aac',
-              numberOfChannels: Math.min(2, config.audioTrack.numberOfChannels),
-              sampleRate: config.audioTrack.sampleRate
+              numberOfChannels: aacCfg.numberOfChannels,
+              sampleRate: aacCfg.sampleRate
             }
           : undefined,
         fastStart: 'in-memory',
@@ -274,14 +317,13 @@ export async function exportProject(
       videoEncoder.configure(videoCfg);
 
       const frameDurationUs = Math.round(1_000_000 / fps);
-      const keyFrameInterval = fps * 2; // 2-second GOP for smooth X/web seeking
+      const keyFrameInterval = fps * 2;
 
       try {
         for (let f = 0; f < totalFrames; f++) {
           if (signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
           if (encoderError) throw encoderError;
 
-          // Backpressure guard so memory stays flat even at 4K 60fps
           while (videoEncoder.encodeQueueSize > 8) {
             await sleep(8);
             if (encoderError) throw encoderError;
@@ -315,9 +357,8 @@ export async function exportProject(
         videoEncoder.close();
         if (encoderError) throw encoderError;
 
-        // Optional AAC audio track muxing
-        if (hasAudio && config.audioTrack) {
-          await encodeAudioBufferToMuxer(config.audioTrack, totalDuration, muxer);
+        if (includeAac && aacCfg && assembledAudio) {
+          await encodeAssembledAudioToMuxer(assembledAudio, aacCfg, muxer, signal);
         }
 
         muxer.finalize();
@@ -340,12 +381,23 @@ export async function exportProject(
         height,
         fps,
         duration: totalDuration,
-        encoderUsed: 'webcodecs-h264'
+        encoderUsed: 'webcodecs-h264',
+        hasAudio: includeAac,
+        audioCodec: includeAac ? 'aac' : 'none'
       };
     }
   }
 
-  // ==================== Path C: MediaRecorder WebM Fallback ====================
+  // ==================== Path C: MediaRecorder WebM Fallback (with optional synced AudioContext stream) ====================
+  const assembledForWebM =
+    rawAudio && !audioMuted && audioVolume > 0.001
+      ? assembleTimelineAudio(rawAudio, exportProjectState.clips, {
+          sampleRate: 48000,
+          volume: audioVolume,
+          muted: audioMuted
+        })
+      : null;
+
   return exportViaMediaRecorderWebM(
     exportProjectState,
     sources,
@@ -358,54 +410,64 @@ export async function exportProject(
     bitrate,
     baseName,
     config,
+    assembledForWebM,
     emitProgress,
     signal
   );
 }
 
-async function encodeAudioBufferToMuxer(
-  audioBuffer: AudioBuffer,
-  maxDurationSec: number,
-  muxer: Muxer<ArrayBufferTarget>
+async function encodeAssembledAudioToMuxer(
+  pcm: AssembledAudioPCM,
+  aacCfg: AudioEncoderConfig,
+  muxer: Muxer<ArrayBufferTarget>,
+  signal?: AbortSignal
 ): Promise<void> {
-  const channels = Math.min(2, audioBuffer.numberOfChannels);
-  const sampleRate = audioBuffer.sampleRate;
-  const cfg: AudioEncoderConfig = {
-    codec: 'mp4a.40.2',
-    numberOfChannels: channels,
-    sampleRate,
-    bitrate: 128_000
-  };
-  const sup = await AudioEncoder.isConfigSupported(cfg);
-  if (!sup.supported) return;
-
+  let audioErr: Error | null = null;
   const encoder = new AudioEncoder({
     output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
-    error: () => {}
-  });
-  encoder.configure(cfg);
-
-  const totalFrames = Math.min(audioBuffer.length, Math.floor(maxDurationSec * sampleRate));
-  const chunkFrames = 1024;
-  for (let offset = 0; offset < totalFrames; offset += chunkFrames) {
-    const count = Math.min(chunkFrames, totalFrames - offset);
-    const planar = new Float32Array(count * channels);
-    for (let ch = 0; ch < channels; ch++) {
-      planar.set(audioBuffer.getChannelData(ch).subarray(offset, offset + count), ch * count);
+    error: (err) => {
+      audioErr = err instanceof Error ? err : new Error(String(err));
     }
-    const audioData = new AudioData({
-      format: 'f32-planar',
-      sampleRate,
-      numberOfFrames: count,
-      numberOfChannels: channels,
-      timestamp: Math.round((offset / sampleRate) * 1_000_000),
-      data: planar
-    });
-    encoder.encode(audioData);
-    audioData.close();
+  });
+  encoder.configure(aacCfg);
+
+  const channels = aacCfg.numberOfChannels;
+  const sampleRate = pcm.sampleRate;
+  const totalFrames = pcm.numberOfFrames;
+  const chunkFrames = 1024;
+
+  try {
+    for (let offset = 0; offset < totalFrames; offset += chunkFrames) {
+      if (signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
+      if (audioErr) throw audioErr;
+      while (encoder.encodeQueueSize > 16) {
+        await sleep(4);
+        if (audioErr) throw audioErr;
+      }
+
+      const count = Math.min(chunkFrames, totalFrames - offset);
+      const planar = new Float32Array(count * channels);
+      for (let ch = 0; ch < channels; ch++) {
+        const srcCh = pcm.channels[ch] || pcm.channels[0];
+        planar.set(srcCh.subarray(offset, offset + count), ch * count);
+      }
+
+      const audioData = new AudioData({
+        format: 'f32-planar',
+        sampleRate,
+        numberOfFrames: count,
+        numberOfChannels: channels,
+        timestamp: Math.round((offset / sampleRate) * 1_000_000),
+        data: planar
+      });
+      encoder.encode(audioData);
+      audioData.close();
+    }
+    await encoder.flush();
+    if (audioErr) throw audioErr;
+  } finally {
+    try { encoder.close(); } catch {}
   }
-  await encoder.flush();
-  encoder.close();
 }
 
 async function exportViaMediaRecorderWebM(
@@ -420,6 +482,7 @@ async function exportViaMediaRecorderWebM(
   bitrate: number,
   baseName: string,
   config: ExportConfig,
+  assembledAudio: AssembledAudioPCM | null,
   emitProgress: (stage: ExportProgress['stage'], frame: number, totalFrames: number, startMs: number) => void,
   signal?: AbortSignal
 ): Promise<ExportResult> {
@@ -433,12 +496,37 @@ async function exportViaMediaRecorderWebM(
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('Failed to create canvas context for WebM export');
 
-  const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-    ? 'video/webm;codecs=vp9'
-    : 'video/webm';
+  const videoStream = canvas.captureStream(fps);
+  const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
 
-  const stream = canvas.captureStream(fps);
-  const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: bitrate });
+  let audioCtx: AudioContext | null = null;
+  let audioSrcNode: AudioBufferSourceNode | null = null;
+  let hasAudio = false;
+
+  if (assembledAudio && assembledAudio.numberOfFrames > 0 && typeof AudioContext !== 'undefined') {
+    try {
+      audioCtx = new AudioContext({ sampleRate: assembledAudio.sampleRate });
+      const buf = audioCtx.createBuffer(assembledAudio.numberOfChannels, assembledAudio.numberOfFrames, assembledAudio.sampleRate);
+      for (let c = 0; c < assembledAudio.numberOfChannels; c++) {
+        buf.getChannelData(c).set(assembledAudio.channels[c]);
+      }
+      const dest = audioCtx.createMediaStreamDestination();
+      audioSrcNode = audioCtx.createBufferSource();
+      audioSrcNode.buffer = buf;
+      audioSrcNode.connect(dest);
+      tracks.push(...dest.stream.getAudioTracks());
+      hasAudio = true;
+    } catch {
+      hasAudio = false;
+    }
+  }
+
+  const combinedStream = new MediaStream(tracks);
+  const mimeType = hasAudio
+    ? (MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus') ? 'video/webm;codecs=vp9,opus' : 'video/webm')
+    : (MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm');
+
+  const recorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: bitrate });
   const parts: BlobPart[] = [];
   recorder.ondataavailable = (ev) => {
     if (ev.data && ev.data.size > 0) parts.push(ev.data);
@@ -451,31 +539,42 @@ async function exportViaMediaRecorderWebM(
   const totalFrames = Math.max(2, Math.ceil(totalDuration * fps));
   emitProgress('preparing', 0, totalFrames, startMs);
   recorder.start(250);
-
-  const frameIntervalMs = 1000 / fps;
-  for (let f = 0; f < totalFrames; f++) {
-    if (signal?.aborted) {
-      recorder.stop();
-      throw new DOMException('Export cancelled', 'AbortError');
-    }
-    const t0 = performance.now();
-    const outTime = Math.min(totalDuration, f / fps);
-    const mapped = mapper.outputToSource(outTime);
-    await syncVideoSources(sources, mapped.sourceTime);
-    compositor.renderFrame(ctx, project, sources, width, height, {
-      outputTime: outTime,
-      watermark: config.watermark,
-      splitComparison: config.splitComparison
-    });
-    emitProgress('encoding', f + 1, totalFrames, startMs);
-    const spent = performance.now() - t0;
-    if (spent < frameIntervalMs) await sleep(frameIntervalMs - spent);
+  if (audioSrcNode && audioCtx) {
+    try {
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      audioSrcNode.start(0);
+    } catch {}
   }
 
-  emitProgress('muxing', totalFrames, totalFrames, startMs);
-  recorder.stop();
-  await stopped;
-  stream.getTracks().forEach((tr) => tr.stop());
+  const frameIntervalMs = 1000 / fps;
+  try {
+    for (let f = 0; f < totalFrames; f++) {
+      if (signal?.aborted) {
+        recorder.stop();
+        throw new DOMException('Export cancelled', 'AbortError');
+      }
+      const t0 = performance.now();
+      const outTime = Math.min(totalDuration, f / fps);
+      const mapped = mapper.outputToSource(outTime);
+      await syncVideoSources(sources, mapped.sourceTime);
+      compositor.renderFrame(ctx, project, sources, width, height, {
+        outputTime: outTime,
+        watermark: config.watermark,
+        splitComparison: config.splitComparison
+      });
+      emitProgress('encoding', f + 1, totalFrames, startMs);
+      const spent = performance.now() - t0;
+      if (spent < frameIntervalMs) await sleep(frameIntervalMs - spent);
+    }
+
+    emitProgress('muxing', totalFrames, totalFrames, startMs);
+    recorder.stop();
+    await stopped;
+  } finally {
+    try { audioSrcNode?.stop(); } catch {}
+    try { await audioCtx?.close(); } catch {}
+    combinedStream.getTracks().forEach((tr) => tr.stop());
+  }
 
   const blob = new Blob(parts, { type: 'video/webm' });
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -491,6 +590,8 @@ async function exportViaMediaRecorderWebM(
     height,
     fps,
     duration: totalDuration,
-    encoderUsed: 'mediarecorder-webm'
+    encoderUsed: 'mediarecorder-webm',
+    hasAudio,
+    audioCodec: hasAudio ? 'opus' : 'none'
   };
 }

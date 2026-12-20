@@ -29,6 +29,11 @@ import {
   WALLPAPERS,
   getOutputDimensions,
   Gif89aEncoder,
+  computeWaveformPeaks,
+  sliceWaveformForRange,
+  assembleTimelineAudio,
+  createSyntheticTonePCM,
+  encodeWavBytes,
   createDemoProject,
   CineShotLicenseManager,
   verifyCineShotKeySync,
@@ -266,6 +271,69 @@ async function main() {
         assert.ok(d.width >= 720 && d.height >= 720);
       }
     }
+  });
+
+  await test('8. Waveform peaks, clip slicing, and non-linear timeline audio assembly (trim + cut pause + 2x speed + mute/volume)', () => {
+    // Construct 6.0s 48kHz stereo source: [0..2s] 440Hz tone, [2..4s] pure silence, [4..6s] 880Hz tone
+    const sr = 48000;
+    const totalFrames = 6 * sr;
+    const chL = new Float32Array(totalFrames);
+    const chR = new Float32Array(totalFrames);
+    for (let i = 0; i < 2 * sr; i++) {
+      const v = Math.sin((2 * Math.PI * 440 * i) / sr) * 0.5;
+      chL[i] = v; chR[i] = v;
+    }
+    for (let i = 4 * sr; i < 6 * sr; i++) {
+      const v = Math.sin((2 * Math.PI * 880 * i) / sr) * 0.5;
+      chL[i] = v; chR[i] = v;
+    }
+    const sourcePcm = { sampleRate: sr, numberOfChannels: 2, numberOfFrames: totalFrames, duration: 6.0, channels: [chL, chR] };
+
+    const peaks = computeWaveformPeaks(sourcePcm, 300);
+    assert.equal(peaks.length, 300);
+    // Middle pause [2..4s] => bins 105..195 must be silent (0)
+    assert.equal(peaks[150], 0, 'Silent middle pause must show 0 waveform height');
+    assert.ok(peaks[30] > 0.7 && peaks[250] > 0.7, 'Audible tone regions must show strong waveform peaks');
+
+    // Slice waveform for trimmed clip [0.5..2.0] vs silent region [2.2..3.8]
+    const sliceTone = sliceWaveformForRange(peaks, 6.0, 0.5, 2.0, 32);
+    const sliceQuiet = sliceWaveformForRange(peaks, 6.0, 2.2, 3.8, 32);
+    assert.equal(sliceTone.length, 32);
+    assert.ok(sliceTone[16] > 0.7);
+    assert.equal(sliceQuiet[16], 0);
+
+    // Non-linear timeline: [0.5..2.0 @ 1x] (1.5s) + [4.0..6.0 @ 2x] (1.0s) => EXACT 2.50s output (120,000 frames)
+    const clips = [
+      { id: 'c1', sourceStart: 0.5, sourceEnd: 2.0, speed: 1.0 },
+      { id: 'c2', sourceStart: 4.0, sourceEnd: 6.0, speed: 2.0 }
+    ];
+    const assembled = assembleTimelineAudio(sourcePcm, clips, { sampleRate: 48000, volume: 1.0, muted: false });
+    assert.ok(assembled);
+    assert.equal(assembled.numberOfFrames, 120000);
+    assert.equal(assembled.duration, 2.5);
+
+    // Measure RMS across both output segments — neither should be silent because middle pause was deleted!
+    const rmsRange = (arr, a, b) => {
+      let s = 0;
+      for (let i = a; i < b; i++) s += arr[i] * arr[i];
+      return Math.sqrt(s / Math.max(1, b - a));
+    };
+    const rmsSeg1 = rmsRange(assembled.channels[0], 10000, 60000);
+    const rmsSeg2 = rmsRange(assembled.channels[0], 80000, 110000);
+    assert.ok(rmsSeg1 > 0.25 && rmsSeg2 > 0.25, `Both assembled segments must carry audible energy (rms1=${rmsSeg1}, rms2=${rmsSeg2})`);
+
+    // Volume scaling & mute check
+    const halfVol = assembleTimelineAudio(sourcePcm, clips, { sampleRate: 48000, volume: 0.5 });
+    const rmsHalf = rmsRange(halfVol.channels[0], 10000, 60000);
+    assert.ok(Math.abs(rmsHalf - rmsSeg1 * 0.5) < 0.02, 'Volume 0.5 must halve amplitude accurately');
+    assert.equal(assembleTimelineAudio(sourcePcm, clips, { muted: true }), null);
+
+    // Synthetic tone + valid RIFF/WAVE encoding
+    const tone = createSyntheticTonePCM(1.0, 440, 48000);
+    const wav = encodeWavBytes(tone);
+    assert.equal(Buffer.from(wav.subarray(0, 4)).toString('ascii'), 'RIFF');
+    assert.equal(Buffer.from(wav.subarray(8, 12)).toString('ascii'), 'WAVE');
+    assert.equal(wav.length, 44 + 48000 * 2 * 2);
   });
 
   console.log(`\n🎉 All ${passed} CineShot engine unit tests passed!`);

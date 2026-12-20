@@ -6,6 +6,7 @@
  * with 1-click Auto-Zoom keyframes!
  */
 import type { CursorPoint, KeyBadgeEvent, RecordingOptions, RecordingResult } from './types.ts';
+import { extractAudioFromMedia } from './audio-processor.ts';
 import { generateAutoZoomsFromClicks } from './spring-camera.ts';
 
 function pickRecorderMime(withAudio: boolean): string {
@@ -265,6 +266,7 @@ export class CineShotRecorder {
 
     const clips = [{ id: 'clip_1', sourceStart: 0, sourceEnd: duration, speed: 1, label: 'Screen Recording' }];
     const autoZooms = generateAutoZoomsFromClicks(this.cursorTrack, clips);
+    const extracted = await extractAudioFromMedia(screenBlob).catch(() => null);
 
     return {
       screenBlob,
@@ -276,7 +278,9 @@ export class CineShotRecorder {
       height: this.videoHeight,
       cursorTrack: this.cursorTrack.slice(),
       keyEvents: this.keyEvents.slice(),
-      autoZooms
+      autoZooms,
+      audioBuffer: extracted?.audioBuffer ?? null,
+      waveformPeaks: extracted?.waveformPeaks ?? null
     };
   }
 }

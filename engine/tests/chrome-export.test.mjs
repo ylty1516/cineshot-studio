@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
@@ -72,7 +72,34 @@ class Cdp {
   close() { try { this.ws.close(); } catch {} }
 }
 
-function startTranspilingEngineServer() {
+function findFfmpeg() {
+  const pyFfmpeg = 'C:\\Users\\yyx\\AppData\\Roaming\\Python\\Python312\\site-packages\\imageio_ffmpeg\\binaries\\ffmpeg-win-x86_64-v9.0.2.exe';
+  if (fs.existsSync(pyFfmpeg)) return pyFfmpeg;
+  try {
+    const out = execFileSync('python', ['-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'], { encoding: 'utf8' }).trim();
+    if (out && fs.existsSync(out)) return out;
+  } catch {}
+  return null;
+}
+
+function generateSyntheticAvFixture(ffmpegBin, outMp4Path) {
+  // Generate 5.0s 1280x720 30fps H.264 video + 440Hz audible stereo AAC audio fixture
+  execFileSync(
+    ffmpegBin,
+    [
+      '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=5',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast',
+      '-c:a', 'aac', '-ac', '2', '-b:a', '128k',
+      '-movflags', '+faststart',
+      outMp4Path
+    ],
+    { stdio: 'pipe' }
+  );
+}
+
+function startTranspilingEngineServer(fixtureMp4Path) {
   const mp4MuxerPath = path.join(ENGINE_DIR, 'node_modules', 'mp4-muxer', 'build', 'mp4-muxer.mjs');
   const testPage = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
@@ -92,6 +119,11 @@ function startTranspilingEngineServer() {
     if (urlPath === '/' || urlPath === '/index.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(testPage);
+      return;
+    }
+    if (urlPath === '/fixture-av.mp4' && fixtureMp4Path && fs.existsSync(fixtureMp4Path)) {
+      res.writeHead(200, { 'Content-Type': 'video/mp4' });
+      res.end(fs.readFileSync(fixtureMp4Path));
       return;
     }
     if (urlPath === '/vendor/mp4-muxer.mjs') {
@@ -126,8 +158,14 @@ function startTranspilingEngineServer() {
 }
 
 async function run() {
-  console.log('=== CineShot Engine Real Chrome WebCodecs MP4 + GIF + Visual Render Test ===');
-  const { srv, port } = await startTranspilingEngineServer();
+  console.log('=== CineShot Engine Real Chrome WebCodecs H.264 + AAC MP4 + GIF + Visual Render Test ===');
+  const ffmpegBin = findFfmpeg();
+  const fixtureMp4Path = path.join(ENGINE_DIR, '.tmp-fixture-av.mp4');
+  const exportedAvPath = path.join(ENGINE_DIR, '.tmp-exported-av.mp4');
+  if (ffmpegBin) {
+    generateSyntheticAvFixture(ffmpegBin, fixtureMp4Path);
+  }
+  const { srv, port } = await startTranspilingEngineServer(fixtureMp4Path);
   const debugPort = 9355;
   const userDataDir = path.join(ENGINE_DIR, '.tmp-chrome-engine-test');
   fs.rmSync(userDataDir, { recursive: true, force: true });
@@ -318,15 +356,113 @@ async function run() {
     assert.ok(gifAudit.byteLength > 15_000);
     console.log(`  [PASS] Real Animated GIF89a exported & decoded cleanly (${(gifAudit.byteLength / 1024).toFixed(1)} KB, ${gifAudit.decodedW}x${gifAudit.decodedH})`);
 
+    // 5. v1.1 Imported Audio+Video Extraction, Waveform Peaks, Non-Linear Edit (Trim+Cut+2x Speed -> 2.50s) & Synced H.264+AAC MP4 Export + ffmpeg stream/RMS audit!
+    if (ffmpegBin && fs.existsSync(fixtureMp4Path)) {
+      const avExport = await cdp.eval(`(async () => {
+        const E = window.CS_ENGINE;
+        const resp = await fetch('/fixture-av.mp4');
+        const blob = await resp.blob();
+        const extracted = await E.extractAudioFromMedia(blob, 320);
+        if (!extracted || !extracted.hasAudibleSignal) {
+          throw new Error('Failed to extract audible audio from synthetic fixture MP4');
+        }
+
+        const vidUrl = URL.createObjectURL(blob);
+        const video = document.createElement('video');
+        video.muted = true;
+        video.preload = 'auto';
+        video.src = vidUrl;
+        await new Promise((res, rej) => {
+          video.onloadedmetadata = res;
+          video.onerror = () => rej(new Error('Fixture video metadata load failed'));
+        });
+
+        const project = E.createMediaProject({
+          name: 'Voiceover Sync Test',
+          width: video.videoWidth,
+          height: video.videoHeight,
+          duration: video.duration,
+          waveformPeaks: extracted.waveformPeaks
+        });
+        // Non-linear timeline edit: [0.5..2.0 @ 1.0x] (1.5s) + [3.0..5.0 @ 2.0x] (1.0s) => EXACT 2.50s edited output!
+        project.clips = [
+          { id: 'c1', sourceStart: 0.5, sourceEnd: 2.0, speed: 1.0 },
+          { id: 'c2', sourceStart: 3.0, sourceEnd: 5.0, speed: 2.0 }
+        ];
+        project.zoomKeyframes = [
+          { id: 'z1', time: 0.3, duration: 1.5, scale: 1.85, targetX: 0.5, targetY: 0.5, preset: 'silky' }
+        ];
+        const sources = { screen: video, audio: extracted.audioBuffer };
+
+        const res = await E.exportProject(project, sources, {
+          format: 'mp4',
+          resolution: '720p',
+          fps: 30,
+          aspectRatio: '16:9',
+          watermark: false
+        });
+
+        // Also verify mute cleanly strips audio stream
+        const mutedRes = await E.exportProject(project, sources, {
+          format: 'mp4',
+          resolution: '720p',
+          fps: 30,
+          aspectRatio: '16:9',
+          watermark: false,
+          audioMuted: true
+        });
+        URL.revokeObjectURL(vidUrl);
+
+        // Return base64 MP4 bytes to Node for real ffmpeg stream + volumedetect audit
+        let bin = '';
+        for (let i = 0; i < res.bytes.length; i += 8192) {
+          bin += String.fromCharCode(...res.bytes.subarray(i, i + 8192));
+        }
+        return {
+          waveformBins: extracted.waveformPeaks.length,
+          hasAudio: res.hasAudio,
+          audioCodec: res.audioCodec,
+          mutedHasAudio: mutedRes.hasAudio,
+          duration: res.duration,
+          byteLength: res.bytes.length,
+          mp4Base64: btoa(bin)
+        };
+      })()`);
+
+      assert.equal(avExport.waveformBins, 320);
+      assert.equal(avExport.hasAudio, true, 'Exported MP4 must include AAC audio stream');
+      assert.equal(avExport.audioCodec, 'aac');
+      assert.equal(avExport.mutedHasAudio, false, 'Muted export must cleanly omit audio stream');
+
+      fs.writeFileSync(exportedAvPath, Buffer.from(avExport.mp4Base64, 'base64'));
+      const probe = spawnSync(
+        ffmpegBin,
+        ['-i', exportedAvPath, '-af', 'volumedetect', '-f', 'null', '-'],
+        { encoding: 'utf8' }
+      );
+      const stderr = probe.stderr || '';
+      assert.ok(/Stream #0:\d+.*Video: h264/i.test(stderr), 'ffmpeg must verify H.264 video stream:\n' + stderr);
+      assert.ok(/Stream #0:\d+.*Audio: aac/i.test(stderr), 'ffmpeg must verify AAC audio stream:\n' + stderr);
+      const durMatch = /Duration:\s*00:00:(\d+\.\d+)/.exec(stderr);
+      assert.ok(durMatch, 'ffmpeg must report valid container duration:\n' + stderr);
+      const actualDur = parseFloat(durMatch[1]);
+      assert.ok(actualDur >= 2.38 && actualDur <= 2.65, `Synced edited H.264+AAC duration must be ~2.50s (not 5.0s!), got ${actualDur}s`);
+      const volMatch = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/.exec(stderr);
+      assert.ok(volMatch && parseFloat(volMatch[1]) > -30, `AAC audio must contain audible 440Hz tone (mean_volume > -30 dB), got: ${volMatch ? volMatch[0] : 'none'}`);
+      console.log(`  [PASS] Real ffmpeg verified synced H.264 + AAC MP4 (${(avExport.byteLength / 1024).toFixed(1)} KB, duration=${actualDur.toFixed(2)}s vs 2.50s edited, ${volMatch[0]}, muted strip=OK)`);
+    }
+
     assert.equal(errors.length, 0, 'Zero console/JS errors expected: ' + errors.join('\n'));
     assert.equal(externalReqs.length, 0, 'Zero external CDN requests expected: ' + externalReqs.join('\n'));
-    console.log('\n🎉 All CineShot Engine Real Chrome WebCodecs MP4 + GIF + Visual tests passed!');
+    console.log('\n🎉 All CineShot Engine Real Chrome WebCodecs H.264+AAC MP4 + GIF + Visual tests passed!');
   } finally {
     cdp.close();
     proc.kill();
     srv.close();
     await sleep(500);
     try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
+    try { fs.rmSync(fixtureMp4Path, { force: true }); } catch {}
+    try { fs.rmSync(exportedAvPath, { force: true }); } catch {}
   }
 }
 
