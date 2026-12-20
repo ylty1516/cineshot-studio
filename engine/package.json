@@ -1,7 +1,7 @@
 {
   "name": "@cineshot/engine",
-  "version": "1.0.0",
-  "description": "CineShot Studio — Core Spring Camera, 60fps Canvas Compositor, SaaS Demo Generator, WebCodecs H.264 MP4 & GIF89a Exporter Engine",
+  "version": "1.2.0",
+  "description": "CineShot Studio — Core Spring Camera, 60fps Canvas Compositor, Motion Auto-Zoom Analyzer, Broadcast Audio Processor, WebCodecs H.264+AAC MP4 & GIF89a Exporter Engine",
   "private": true,
   "type": "module",
   "main": "./index.ts",

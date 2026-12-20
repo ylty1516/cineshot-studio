@@ -15,6 +15,7 @@
 Screen Studio is famous for turning boring screen recordings into viral X / Product Hunt demos — but it is **macOS-only and costs $229 (or $29/month)**. Windows developers, SaaS founders, and indie makers deserve the exact same damped spring-physics zoom, studio backdrops, motion blur, and crisp H.264 MP4 export without monthly fees or cloud uploads.
 
 ### Core Highlights
+- **1-Click Motion Auto-Zoom for ANY Imported MP4/WebM (v1.2)**: Drop any raw OBS or Windows Snipping Tool recording — local offscreen pixel-diff motion analysis detects real UI activity centroids in <2s and places non-overlapping damped-spring zoom keyframes automatically (zero click telemetry or cloud AI needed!).
 - **Real Damped Harmonic Spring Camera**: Silky `1.0x–3.5x` smooth pan & zoom (`Snappy`, `Silky`, `Cinematic` presets) with velocity-based directional motion blur.
 - **1-Click Before / After Split-Screen**: Compare your raw recording against the CineShot studio output live on the stage.
 - **Multi-Track Non-Linear Timeline + Audio Waveforms (v1.1)**: Trim, split (`S`), cut dead pauses, speed up typing (`0.5×–4×`), view sliced audio waveform bars on every clip, adjust mute/volume (`0–150%`), drag & resize zoom keyframes (`Z`), and add floating Apple-style captions.

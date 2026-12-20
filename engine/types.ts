@@ -169,6 +169,89 @@ export interface AudioConfig {
   waveformPeaks?: number[];
 }
 
+export interface MotionAnalysisProgress {
+  /** Overall scan completion percentage (0..100) */
+  percent: number;
+  /** Current sampled frame index (1-based) */
+  sampleIndex: number;
+  /** Total frames to sample along edited timeline */
+  totalSamples: number;
+  /** Output timeline timestamp currently scanned (seconds) */
+  outputTime: number;
+  stage: 'sampling' | 'clustering' | 'done';
+}
+
+export interface MotionAnalyzerOptions {
+  /** Downscale analysis width (default 160) */
+  sampleWidth?: number;
+  /** Downscale analysis height (default 90) */
+  sampleHeight?: number;
+  /** Sampling frame rate along edited output timeline (default 2.5 fps, auto-bumps to 3.0 on short <=10s clips) */
+  sampleFps?: number;
+  /** Upper bound on sampled frames so long recordings still finish in <2s (default 54) */
+  maxSamples?: number;
+  /** Maximum zoom keyframes to generate (default 5) */
+  maxHotspots?: number;
+  /** Minimum zoom scale for detected UI bursts (default 1.65) */
+  minScale?: number;
+  /** Maximum zoom scale for tight UI bursts (default 2.25) */
+  maxScale?: number;
+  /** Default spring physics preset for generated keyframes (default 'silky') */
+  preset?: SpringPreset;
+  /** Minimum breathing gap between consecutive keyframes in seconds (default 0.65) */
+  minGapSec?: number;
+  /** Pixel diff noise floor (0..255, default 18) to ignore codec shimmer & cursor blink */
+  noiseThreshold?: number;
+  /** Fallback source duration if clips are empty */
+  fallbackDuration?: number;
+  /** Live scanning progress hook for UI progress bar */
+  onProgress?: (progress: MotionAnalysisProgress) => void;
+  /** Optional AbortSignal to cancel scanning cleanly */
+  signal?: AbortSignal;
+}
+
+export interface MotionFrameActivity {
+  /** Output timeline timestamp (seconds) */
+  outputTime: number;
+  /** Source media timestamp (seconds) */
+  sourceTime: number;
+  /** Fraction of sampled pixels exceeding noiseThreshold (0..1) */
+  changedRatio: number;
+  /** Mean normalized diff energy across the frame (0..1) */
+  energy: number;
+  /** Strongest localized 16x9 spatial cell energy (0..1) */
+  peakCellEnergy: number;
+  /** Energy-weighted local hotspot centroid X (0..1) */
+  centroidX: number;
+  /** Energy-weighted local hotspot centroid Y (0..1) */
+  centroidY: number;
+  /** Weighted spatial spread radius around hotspot (0..0.7) */
+  spread: number;
+  /** True when frame represents a full-screen page jump / scene cut / clip splice */
+  isSceneCut: boolean;
+}
+
+export interface MotionHotspotCluster {
+  startTime: number;
+  endTime: number;
+  peakTime: number;
+  centroidX: number;
+  centroidY: number;
+  spread: number;
+  peakEnergy: number;
+  score: number;
+  frameCount: number;
+}
+
+export interface MotionAnalysisResult {
+  keyframes: ZoomKeyframe[];
+  hotspots: MotionHotspotCluster[];
+  frames: MotionFrameActivity[];
+  sampledFrames: number;
+  totalOutputDuration: number;
+  elapsedMs: number;
+}
+
 export interface SplitComparisonState {
   enabled: boolean;
   /** Normalized horizontal split line position (0.05..0.95) */

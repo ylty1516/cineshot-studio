@@ -34,6 +34,8 @@ import {
   assembleTimelineAudio,
   createSyntheticTonePCM,
   encodeWavBytes,
+  analyzeMotionFrames,
+  computeFrameMotionActivity,
   createDemoProject,
   CineShotLicenseManager,
   verifyCineShotKeySync,
@@ -334,6 +336,134 @@ async function main() {
     assert.equal(Buffer.from(wav.subarray(0, 4)).toString('ascii'), 'RIFF');
     assert.equal(Buffer.from(wav.subarray(8, 12)).toString('ascii'), 'WAVE');
     assert.equal(wav.length, 44 + 48000 * 2 * 2);
+  });
+
+  await test('9. Local Motion-Activity Auto-Zoom Analyzer: top-left (0.22,0.25) & bottom-right (0.78,0.72) bursts, noise/scene-cut/splice rejection', () => {
+    const W = 160, H = 90;
+    const makeFrame = (t, opts = {}) => {
+      const rgba = new Uint8ClampedArray(W * H * 4);
+      const baseR = opts.flash ? 210 : 18;
+      const baseG = opts.flash ? 215 : 24;
+      const baseB = opts.flash ? 225 : 40;
+      // Add deterministic subtle +-5 RGB codec shimmer so noise thresholding is truly tested
+      const seed = Math.round(t * 37);
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const p = (y * W + x) * 4;
+          const jitter = ((x * 13 + y * 29 + seed * 7) % 11) - 5;
+          rgba[p] = Math.max(0, Math.min(255, baseR + jitter));
+          rgba[p + 1] = Math.max(0, Math.min(255, baseG + jitter));
+          rgba[p + 2] = Math.max(0, Math.min(255, baseB + jitter));
+          rgba[p + 3] = 255;
+        }
+      }
+      if (opts.box) {
+        const { cx, cy, bw, bh, r, g, b } = opts.box;
+        const x0 = Math.max(0, Math.round((cx - bw * 0.5) * W));
+        const x1 = Math.min(W, Math.round((cx + bw * 0.5) * W));
+        const y0 = Math.max(0, Math.round((cy - bh * 0.5) * H));
+        const y1 = Math.min(H, Math.round((cy + bh * 0.5) * H));
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const p = (y * W + x) * 4;
+            rgba[p] = r;
+            rgba[p + 1] = g;
+            rgba[p + 2] = b;
+          }
+        }
+      }
+      return rgba;
+    };
+
+    // Build 7.0s timeline sampled at 2.5 fps (dt=0.4s):
+    // - t=1.2..2.4s: animated UI burst centered at top-left (0.22, 0.25)
+    // - t=3.2s: full-screen bright scene cut flash (must be rejected as scene cut!)
+    // - t=4.4..5.6s: animated UI burst centered at bottom-right (0.78, 0.72)
+    const frames = [];
+    const totalDur = 7.0;
+    const totalSamples = 22;
+    for (let i = 0; i < totalSamples; i++) {
+      const t = (i / (totalSamples - 1)) * totalDur;
+      let opts = {};
+      if (t >= 1.1 && t <= 2.4) {
+        const phase = i % 2 === 0;
+        opts = {
+          box: {
+            cx: 0.22,
+            cy: 0.25,
+            bw: phase ? 0.14 : 0.11,
+            bh: phase ? 0.16 : 0.12,
+            r: phase ? 56 : 240,
+            g: phase ? 189 : 248,
+            b: 255
+          }
+        };
+      } else if (t >= 3.1 && t <= 3.45) {
+        opts = { flash: true };
+      } else if (t >= 4.4 && t <= 5.7) {
+        const phase = i % 2 === 0;
+        opts = {
+          box: {
+            cx: 0.78,
+            cy: 0.72,
+            bw: phase ? 0.14 : 0.11,
+            bh: phase ? 0.16 : 0.12,
+            r: phase ? 250 : 16,
+            g: phase ? 204 : 185,
+            b: phase ? 21 : 129
+          }
+        };
+      }
+      frames.push({ outputTime: t, sourceTime: t, clipIndex: 0, rgba: makeFrame(t, opts) });
+    }
+
+    const res = analyzeMotionFrames(frames, W, H, totalDur);
+    assert.equal(res.keyframes.length, 2, `Expected 2 distinct hotspot keyframes, got ${res.keyframes.length}: ${JSON.stringify(res.keyframes)}`);
+
+    const [kf1, kf2] = res.keyframes;
+    const [h1, h2] = res.hotspots;
+
+    // Verify raw centroids and smart viewport-clamped ZoomKeyframe targets are accurate within +-12%
+    assert.ok(Math.abs(h1.centroidX - 0.22) <= 0.04 && Math.abs(h1.centroidY - 0.25) <= 0.04, `Hotspot 1 centroid off: (${h1.centroidX}, ${h1.centroidY})`);
+    assert.ok(Math.abs(h2.centroidX - 0.78) <= 0.04 && Math.abs(h2.centroidY - 0.72) <= 0.04, `Hotspot 2 centroid off: (${h2.centroidX}, ${h2.centroidY})`);
+    assert.ok(Math.abs(kf1.targetX - 0.22) <= 0.12 && Math.abs(kf1.targetY - 0.25) <= 0.12, `Keyframe 1 target off: (${kf1.targetX}, ${kf1.targetY})`);
+    assert.ok(Math.abs(kf2.targetX - 0.78) <= 0.12 && Math.abs(kf2.targetY - 0.72) <= 0.12, `Keyframe 2 target off: (${kf2.targetX}, ${kf2.targetY})`);
+
+    // Scale bounds [1.65..2.25] + strict smart viewport clamp + strict non-overlapping invariant
+    for (const kf of res.keyframes) {
+      assert.ok(kf.scale >= 1.65 && kf.scale <= 2.25, `Scale out of range: ${kf.scale}`);
+      const half = 0.5 / kf.scale;
+      assert.ok(kf.targetX >= half - 0.002 && kf.targetX <= 1 - half + 0.002, `targetX violated viewport clamp: ${kf.targetX} @ ${kf.scale}x`);
+      assert.ok(kf.targetY >= half - 0.002 && kf.targetY <= 1 - half + 0.002, `targetY violated viewport clamp: ${kf.targetY} @ ${kf.scale}x`);
+    }
+    assert.ok(kf2.time >= kf1.time + kf1.duration, `Keyframes must never overlap: kf1 ends ${(kf1.time + kf1.duration).toFixed(2)}, kf2 starts ${kf2.time}`);
+
+    // Verify full-screen flash was flagged as isSceneCut
+    const cutFrames = res.frames.filter((f) => f.isSceneCut);
+    assert.ok(cutFrames.length >= 1, 'Full-screen flash must be detected and rejected as scene cut');
+
+    // Verify static screen with +-5 RGB codec jitter yields 0 false zooms
+    const staticFrames = [];
+    for (let i = 0; i < 12; i++) {
+      const t = i * 0.4;
+      staticFrames.push({ outputTime: t, sourceTime: t, clipIndex: 0, rgba: makeFrame(t) });
+    }
+    const staticRes = analyzeMotionFrames(staticFrames, W, H, 4.4);
+    assert.equal(staticRes.keyframes.length, 0, 'Static video with codec shimmer must produce 0 false zooms');
+
+    // Verify single-frame direct API rejects noise cleanly
+    const diffIdle = computeFrameMotionActivity(staticFrames[0].rgba, staticFrames[1].rgba, W, H, 0.4, 0.4, 18);
+    assert.equal(diffIdle.energy, 0);
+
+    // Verify clip splice boundary jump (clipIndex 0 -> 1) does NOT trigger a false zoom
+    const spliceFrames = [
+      { outputTime: 0.0, sourceTime: 0.0, clipIndex: 0, rgba: makeFrame(0) },
+      { outputTime: 0.4, sourceTime: 0.4, clipIndex: 0, rgba: makeFrame(0.4) },
+      { outputTime: 0.8, sourceTime: 5.0, clipIndex: 1, rgba: makeFrame(0.8, { box: { cx: 0.5, cy: 0.5, bw: 0.2, bh: 0.2, r: 255, g: 255, b: 255 } }) },
+      { outputTime: 1.2, sourceTime: 5.4, clipIndex: 1, rgba: makeFrame(1.2, { box: { cx: 0.5, cy: 0.5, bw: 0.2, bh: 0.2, r: 255, g: 255, b: 255 } }) }
+    ];
+    const spliceRes = analyzeMotionFrames(spliceFrames, W, H, 1.6);
+    assert.equal(spliceRes.keyframes.length, 0, 'Timeline clip splice jump must not trigger a false zoom');
   });
 
   console.log(`\n🎉 All ${passed} CineShot engine unit tests passed!`);

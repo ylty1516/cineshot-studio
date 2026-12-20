@@ -99,7 +99,38 @@ function generateSyntheticAvFixture(ffmpegBin, outMp4Path) {
   );
 }
 
-function startTranspilingEngineServer(fixtureMp4Path) {
+function generateSyntheticMotionFixture(ffmpegBin, outMp4Path) {
+  // Generate 7.0s 1280x720 30fps H.264 video with ZERO click telemetry and 2 distinct UI activity bursts:
+  // - Burst 1 (t=1.0..2.6s): top-left centered at (0.22, 0.25) -> px (282, 180), box 188x112
+  // - Burst 2 (t=4.0..5.6s): bottom-right centered at (0.78, 0.72) -> px (998, 518), box 188x112
+  // Inner highlight strips toggle every ~0.35s so real multi-frame UI motion occurs inside each card.
+  const vf = [
+    // Subtle static app shell chrome (header bar + sidebar) so it resembles a real desktop app
+    'drawbox=x=0:y=0:w=1280:h=52:color=0x1e293b@1.0:t=fill',
+    'drawbox=x=0:y=52:w=190:h=668:color=0x151e30@1.0:t=fill',
+    // Burst 1: Top-left card at (282-94=188, 180-56=124, 188x112) active during 1.0..2.6s
+    "drawbox=x=188:y=124:w=188:h=112:color=0x38bdf8@1.0:t=fill:enable='between(t,1.0,2.6)'",
+    "drawbox=x=206:y=142:w=152:h=76:color=0xf8fafc@1.0:t=fill:enable='between(t,1.35,1.75)+between(t,2.05,2.45)'",
+    // Burst 2: Bottom-right popover at (998-94=904, 518-56=462, 188x112) active during 4.0..5.6s
+    "drawbox=x=904:y=462:w=188:h=112:color=0x10b981@1.0:t=fill:enable='between(t,4.0,5.6)'",
+    "drawbox=x=922:y=480:w=152:h=76:color=0xfef08a@1.0:t=fill:enable='between(t,4.35,4.75)+between(t,5.05,5.45)'"
+  ].join(',');
+
+  execFileSync(
+    ffmpegBin,
+    [
+      '-y',
+      '-f', 'lavfi', '-i', 'color=c=0x0f172a:s=1280x720:r=30:d=7',
+      '-vf', vf,
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '30', '-preset', 'ultrafast',
+      '-movflags', '+faststart',
+      outMp4Path
+    ],
+    { stdio: 'pipe' }
+  );
+}
+
+function startTranspilingEngineServer(fixtureMp4Path, motionMp4Path) {
   const mp4MuxerPath = path.join(ENGINE_DIR, 'node_modules', 'mp4-muxer', 'build', 'mp4-muxer.mjs');
   const testPage = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
@@ -124,6 +155,11 @@ function startTranspilingEngineServer(fixtureMp4Path) {
     if (urlPath === '/fixture-av.mp4' && fixtureMp4Path && fs.existsSync(fixtureMp4Path)) {
       res.writeHead(200, { 'Content-Type': 'video/mp4' });
       res.end(fs.readFileSync(fixtureMp4Path));
+      return;
+    }
+    if (urlPath === '/fixture-motion.mp4' && motionMp4Path && fs.existsSync(motionMp4Path)) {
+      res.writeHead(200, { 'Content-Type': 'video/mp4' });
+      res.end(fs.readFileSync(motionMp4Path));
       return;
     }
     if (urlPath === '/vendor/mp4-muxer.mjs') {
@@ -161,11 +197,13 @@ async function run() {
   console.log('=== CineShot Engine Real Chrome WebCodecs H.264 + AAC MP4 + GIF + Visual Render Test ===');
   const ffmpegBin = findFfmpeg();
   const fixtureMp4Path = path.join(ENGINE_DIR, '.tmp-fixture-av.mp4');
+  const motionMp4Path = path.join(ENGINE_DIR, '.tmp-fixture-motion.mp4');
   const exportedAvPath = path.join(ENGINE_DIR, '.tmp-exported-av.mp4');
   if (ffmpegBin) {
     generateSyntheticAvFixture(ffmpegBin, fixtureMp4Path);
+    generateSyntheticMotionFixture(ffmpegBin, motionMp4Path);
   }
-  const { srv, port } = await startTranspilingEngineServer(fixtureMp4Path);
+  const { srv, port } = await startTranspilingEngineServer(fixtureMp4Path, motionMp4Path);
   const debugPort = 9355;
   const userDataDir = path.join(ENGINE_DIR, '.tmp-chrome-engine-test');
   fs.rmSync(userDataDir, { recursive: true, force: true });
@@ -452,9 +490,95 @@ async function run() {
       console.log(`  [PASS] Real ffmpeg verified synced H.264 + AAC MP4 (${(avExport.byteLength / 1024).toFixed(1)} KB, duration=${actualDur.toFixed(2)}s vs 2.50s edited, ${volMatch[0]}, muted strip=OK)`);
     }
 
+    // 6. Real Chrome Motion-Activity Auto-Zoom on synthetic H.264 MP4 (ZERO click telemetry!)
+    if (ffmpegBin && fs.existsSync(motionMp4Path)) {
+      const motionAudit = await cdp.eval(`(async () => {
+        const E = window.CS_ENGINE;
+        const resp = await fetch('/fixture-motion.mp4');
+        const blob = await resp.blob();
+        const vidUrl = URL.createObjectURL(blob);
+        const video = document.createElement('video');
+        video.muted = true;
+        video.preload = 'auto';
+        video.src = vidUrl;
+        await new Promise((res, rej) => {
+          video.onloadeddata = res;
+          video.onerror = () => rej(new Error('Motion fixture video load failed'));
+        });
+        video.currentTime = 0.25;
+        await new Promise((res) => { video.onseeked = res; setTimeout(res, 250); });
+
+        const clips = [{ id: 'mc1', sourceStart: 0, sourceEnd: video.duration, speed: 1.0 }];
+        const progressPcts = [];
+        const res = await E.analyzeMotionHotspots(video, clips, {
+          onProgress: (p) => progressPcts.push(p.percent)
+        });
+        const restoredTime = video.currentTime;
+        URL.revokeObjectURL(vidUrl);
+
+        return {
+          elapsedMs: res.elapsedMs,
+          sampledFrames: res.sampledFrames,
+          keyframes: res.keyframes,
+          hotspots: res.hotspots,
+          finalPct: progressPcts[progressPcts.length - 1] ?? 0,
+          progressCount: progressPcts.length,
+          restoredTime
+        };
+      })()`);
+
+      assert.ok(motionAudit.elapsedMs < 2000, `Expected <2000ms scan on 7s MP4, took ${motionAudit.elapsedMs}ms`);
+      assert.equal(motionAudit.finalPct, 100);
+      assert.equal(motionAudit.keyframes.length, 2, `Expected 2 discovered UI hotspots, got ${motionAudit.keyframes.length}: ${JSON.stringify(motionAudit.keyframes)}`);
+
+      const [k1, k2] = motionAudit.keyframes;
+      const [h1, h2] = motionAudit.hotspots;
+      assert.ok(Math.abs(k1.targetX - 0.22) <= 0.12 && Math.abs(k1.targetY - 0.25) <= 0.12, `MP4 Hotspot 1 out of +-12% tolerance: (${k1.targetX}, ${k1.targetY})`);
+      assert.ok(Math.abs(k2.targetX - 0.78) <= 0.12 && Math.abs(k2.targetY - 0.72) <= 0.12, `MP4 Hotspot 2 out of +-12% tolerance: (${k2.targetX}, ${k2.targetY})`);
+      assert.ok(Math.abs(h1.centroidX - 0.22) <= 0.05 && Math.abs(h1.centroidY - 0.25) <= 0.05, `Raw hotspot 1 centroid drifted: (${h1.centroidX}, ${h1.centroidY})`);
+      assert.ok(Math.abs(h2.centroidX - 0.78) <= 0.05 && Math.abs(h2.centroidY - 0.72) <= 0.05, `Raw hotspot 2 centroid drifted: (${h2.centroidX}, ${h2.centroidY})`);
+
+      for (const kf of motionAudit.keyframes) {
+        assert.ok(kf.scale >= 1.65 && kf.scale <= 2.25, `MP4 keyframe scale out of [1.65..2.25]: ${kf.scale}`);
+        const half = 0.5 / kf.scale;
+        assert.ok(kf.targetX >= half - 0.002 && kf.targetX <= 1 - half + 0.002, `targetX violated smart viewport clamp`);
+        assert.ok(kf.targetY >= half - 0.002 && kf.targetY <= 1 - half + 0.002, `targetY violated smart viewport clamp`);
+      }
+      assert.ok(k2.time >= k1.time + k1.duration, `MP4 auto-zoom keyframes overlapped: k1 end=${k1.time + k1.duration}, k2 start=${k2.time}`);
+      assert.ok(Math.abs(motionAudit.restoredTime - 0.25) < 0.12, `Video playhead not restored cleanly: ${motionAudit.restoredTime}`);
+      console.log(`  [PASS] Real Chrome Motion Auto-Zoom on raw H.264 MP4 (${motionAudit.elapsedMs}ms, ${motionAudit.sampledFrames} frames -> 2 hotspots: (${k1.targetX},${k1.targetY})@${k1.scale}x & (${k2.targetX},${k2.targetY})@${k2.scale}x)`);
+    }
+
+    // 7. Motion-Activity Auto-Zoom on built-in 14s PulseMetrics Demo Clip
+    const demoMotion = await cdp.eval(`(async () => {
+      const E = window.CS_ENGINE;
+      const { project, sources } = E.createDemoProject();
+      const res = await E.analyzeMotionHotspots(sources.screen, project.clips);
+      const cam = new E.SpringCameraEngine(res.keyframes, project.sourceDuration);
+      const mid = res.keyframes[0] ? cam.sample(res.keyframes[0].time + 0.6) : null;
+      return {
+        elapsedMs: res.elapsedMs,
+        sampledFrames: res.sampledFrames,
+        keyframes: res.keyframes,
+        midScale: mid ? mid.scale : 1
+      };
+    })()`);
+    assert.ok(demoMotion.elapsedMs < 2000, `Demo clip motion scan must finish in <2000ms, took ${demoMotion.elapsedMs}ms`);
+    assert.ok(demoMotion.keyframes.length >= 2 && demoMotion.keyframes.length <= 5, `Expected 2-5 demo hotspots, got ${demoMotion.keyframes.length}: ${JSON.stringify(demoMotion.keyframes)}`);
+    for (let i = 0; i < demoMotion.keyframes.length; i++) {
+      const kf = demoMotion.keyframes[i];
+      assert.ok(kf.scale >= 1.65 && kf.scale <= 2.25);
+      if (i > 0) {
+        const prev = demoMotion.keyframes[i - 1];
+        assert.ok(kf.time >= prev.time + prev.duration, 'Demo auto-zoom keyframes must not overlap');
+      }
+    }
+    assert.ok(demoMotion.midScale > 1.35, `SpringCameraEngine must smoothly zoom into detected hotspot, got ${demoMotion.midScale}`);
+    console.log(`  [PASS] Real Chrome Motion Auto-Zoom on 14s Demo clip (${demoMotion.elapsedMs}ms, ${demoMotion.sampledFrames} frames -> ${demoMotion.keyframes.length} clean keyframes)`);
+
     assert.equal(errors.length, 0, 'Zero console/JS errors expected: ' + errors.join('\n'));
     assert.equal(externalReqs.length, 0, 'Zero external CDN requests expected: ' + externalReqs.join('\n'));
-    console.log('\n🎉 All CineShot Engine Real Chrome WebCodecs H.264+AAC MP4 + GIF + Visual tests passed!');
+    console.log('\n🎉 All CineShot Engine Real Chrome WebCodecs H.264+AAC MP4 + GIF + Motion Auto-Zoom + Visual tests passed!');
   } finally {
     cdp.close();
     proc.kill();
@@ -462,6 +586,7 @@ async function run() {
     await sleep(500);
     try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
     try { fs.rmSync(fixtureMp4Path, { force: true }); } catch {}
+    try { fs.rmSync(motionMp4Path, { force: true }); } catch {}
     try { fs.rmSync(exportedAvPath, { force: true }); } catch {}
   }
 }

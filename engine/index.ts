@@ -45,6 +45,13 @@ export {
   encodeWavBytes
 } from './audio-processor.ts';
 export type { AudioSourceLike, AssembleAudioOptions } from './audio-processor.ts';
+export {
+  analyzeMotionHotspots,
+  analyzeMotionFrames,
+  computeFrameMotionActivity,
+  clusterMotionFramesToKeyframes
+} from './motion-analyzer.ts';
+export type { MotionAnalysisSource, SampledRgbaFrame } from './motion-analyzer.ts';
 export { exportProject, isWebCodecsMp4Supported, isWebCodecsAacSupported } from './exporter.ts';
 export type { ExportHooks } from './exporter.ts';
 export { CineShotRecorder } from './recorder.ts';
