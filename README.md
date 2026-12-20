@@ -15,6 +15,7 @@
 Screen Studio is famous for turning boring screen recordings into viral X / Product Hunt demos — but it is **macOS-only and costs $229 (or $29/month)**. Windows developers, SaaS founders, and indie makers deserve the exact same damped spring-physics zoom, studio backdrops, motion blur, and crisp H.264 MP4 export without monthly fees or cloud uploads.
 
 ### Core Highlights
+- **1-Click EN / 中文 Bilingual Studio UI (v1.2.1)**: Seamless instant switch between English and Simplified Chinese (`?lang=zh` / `?lang=en` + browser auto-detect).
 - **1-Click Motion Auto-Zoom for ANY Imported MP4/WebM (v1.2)**: Drop any raw OBS or Windows Snipping Tool recording — local offscreen pixel-diff motion analysis detects real UI activity centroids in <2s and places non-overlapping damped-spring zoom keyframes automatically (zero click telemetry or cloud AI needed!).
 - **Real Damped Harmonic Spring Camera**: Silky `1.0x–3.5x` smooth pan & zoom (`Snappy`, `Silky`, `Cinematic` presets) with velocity-based directional motion blur.
 - **1-Click Before / After Split-Screen**: Compare your raw recording against the CineShot studio output live on the stage.
@@ -69,7 +70,7 @@ python -m http.server 8080 --directory web
 ---
 
 ### 中文简介
-**CineShot Studio** 是面向 Windows 与浏览器的开源 Screen Studio 替代方案：100% 本地离线运行，支持阻尼弹簧平滑缩放、动态模糊、3D 透视倾斜、多轨道剪辑/变速、摄像头画中画自动缩小及硬件加速 WebCodecs H.264 MP4 / GIF 导出。免费体验：[https://jungal.live/studio/](https://jungal.live/studio/) · 一次性买断 $19 专业离线版：[立即获取](https://jungal.live/buy?sku=CINE)。
+**CineShot Studio** 是面向 Windows 与浏览器的开源 Screen Studio 替代方案（**v1.2.1 原生支持 EN / 中文 一键双语切换**）：100% 本地离线运行，支持 OBS/Windows 原始 MP4 一键自动变焦、阻尼弹簧平滑缩放、动态模糊、3D 透视倾斜、多轨道剪辑/变速、320-bin 音频波形与 48kHz AAC 音画同步导出、摄像头画中画自动缩小及高清 GIF 导出。免费中文体验：[https://jungal.live/studio/?lang=zh](https://jungal.live/studio/?lang=zh) · 一次性买断 $19（支持支付宝 / 银行卡）：[立即获取](https://jungal.live/buy?sku=CINE)。
 
 ## License
 
